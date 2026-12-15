@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -16,6 +19,10 @@ class ScanScreen extends ConsumerStatefulWidget {
 class _ScanScreenState extends ConsumerState<ScanScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _sweepController;
+  late final AudioPlayer _pingPlayer;
+  Timer? _pingTimer;
+  bool _soundEnabled = true;
+  SignalKind? _filterKind;
 
   @override
   void initState() {
@@ -24,13 +31,56 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
       vsync: this,
       duration: const Duration(seconds: 4),
     )..repeat();
+    _pingPlayer = AudioPlayer()..setReleaseMode(ReleaseMode.stop);
     Future.microtask(() => ref.read(scanControllerProvider.notifier).initialize());
   }
 
   @override
   void dispose() {
+    _pingTimer?.cancel();
+    _pingPlayer.dispose();
     _sweepController.dispose();
     super.dispose();
+  }
+
+  void _syncSonar(bool isScanning) {
+    if (isScanning && _soundEnabled) {
+      _startSonar();
+    } else {
+      _stopSonar();
+    }
+  }
+
+  void _startSonar() {
+    if (_pingTimer != null) return;
+    _playPing();
+    _pingTimer = Timer.periodic(const Duration(seconds: 4), (_) => _playPing());
+  }
+
+  void _stopSonar() {
+    _pingTimer?.cancel();
+    _pingTimer = null;
+  }
+
+  Future<void> _playPing() async {
+    if (!_soundEnabled) return;
+    try {
+      await _pingPlayer.stop();
+      await _pingPlayer.play(AssetSource('audio/sonar_ping.wav'), volume: 0.55);
+    } catch (_) {
+      // Ignore audio errors (e.g. device muted/unavailable).
+    }
+  }
+
+  void _toggleSound(bool isScanning) {
+    setState(() => _soundEnabled = !_soundEnabled);
+    _syncSonar(isScanning);
+  }
+
+  void _toggleFilter(SignalKind kind) {
+    setState(() {
+      _filterKind = _filterKind == kind ? null : kind;
+    });
   }
 
   @override
@@ -38,7 +88,11 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     final state = ref.watch(scanControllerProvider);
     final controller = ref.read(scanControllerProvider.notifier);
     final estimator = ref.read(distanceEstimatorProvider);
+    _syncSonar(state.isScanning);
 
+    final filteredSources = _filterKind == null
+        ? state.sources
+        : state.sources.where((s) => s.kind == _filterKind).toList();
     final selected = state.selected;
 
     return Scaffold(
@@ -68,12 +122,12 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
                       _buildSelectedCard(selected, estimator),
                       const SizedBox(height: 14),
                     ],
-                    _buildSectionTitle('EMISSORES DETECTADOS', state.sources.length),
+                    _buildSectionTitle('EMISSORES DETECTADOS', filteredSources.length, _filterKind),
                     const SizedBox(height: 8),
-                    if (state.sources.isEmpty)
-                      _buildEmptyState(state)
+                    if (filteredSources.isEmpty)
+                      _buildEmptyState(state, filterKind: _filterKind)
                     else
-                      ...state.sources.map(
+                      ...filteredSources.map(
                         (s) => Padding(
                           padding: const EdgeInsets.only(bottom: 8),
                           child: _SignalTile(
@@ -101,8 +155,8 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
       child: Row(
         children: [
           Container(
-            width: 40,
-            height: 40,
+            width: 42,
+            height: 42,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(10),
               border: Border.all(color: AppColors.neonCyan.withValues(alpha: 0.6)),
@@ -114,7 +168,13 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               ],
               color: AppColors.panel,
             ),
-            child: const Icon(Icons.radar, color: AppColors.neonCyan, size: 22),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(9),
+              child: Image.asset(
+                'assets/images/app_icon.png',
+                fit: BoxFit.cover,
+              ),
+            ),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -142,6 +202,23 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
               ],
             ),
           ),
+          IconButton(
+            onPressed: () => _toggleSound(state.isScanning),
+            tooltip: _soundEnabled ? 'Desativar som do sonar' : 'Ativar som do sonar',
+            icon: Icon(
+              _soundEnabled ? Icons.volume_up_rounded : Icons.volume_off_rounded,
+              color: _soundEnabled ? AppColors.neonCyan : AppColors.muted,
+              size: 20,
+            ),
+            style: IconButton.styleFrom(
+              backgroundColor: AppColors.panel.withValues(alpha: 0.6),
+              side: BorderSide(
+                color: (_soundEnabled ? AppColors.neonCyan : AppColors.muted)
+                    .withValues(alpha: 0.35),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
           _StatusPill(isScanning: state.isScanning),
         ],
       ),
@@ -266,11 +343,35 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     final wifiCount = state.sources.where((s) => s.kind == SignalKind.wifi).length;
     return Row(
       children: [
-        Expanded(child: _StatCard(label: 'BLUETOOTH', value: '$btCount', color: AppColors.neonCyan)),
+        Expanded(
+          child: _StatCard(
+            label: 'BLUETOOTH',
+            value: '$btCount',
+            color: AppColors.neonCyan,
+            active: _filterKind == SignalKind.bluetooth,
+            onTap: () => _toggleFilter(SignalKind.bluetooth),
+          ),
+        ),
         const SizedBox(width: 10),
-        Expanded(child: _StatCard(label: 'WI-FI', value: '$wifiCount', color: AppColors.neonMagenta)),
+        Expanded(
+          child: _StatCard(
+            label: 'WI-FI',
+            value: '$wifiCount',
+            color: AppColors.neonMagenta,
+            active: _filterKind == SignalKind.wifi,
+            onTap: () => _toggleFilter(SignalKind.wifi),
+          ),
+        ),
         const SizedBox(width: 10),
-        Expanded(child: _StatCard(label: 'TOTAL', value: '${state.sources.length}', color: AppColors.neonLime)),
+        Expanded(
+          child: _StatCard(
+            label: 'TOTAL',
+            value: '${state.sources.length}',
+            color: AppColors.neonLime,
+            active: _filterKind == null,
+            onTap: () => setState(() => _filterKind = null),
+          ),
+        ),
       ],
     );
   }
@@ -351,19 +452,25 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     );
   }
 
-  Widget _buildSectionTitle(String title, int count) {
+  Widget _buildSectionTitle(String title, int count, SignalKind? filter) {
+    final suffix = switch (filter) {
+      SignalKind.bluetooth => ' (BLUETOOTH)',
+      SignalKind.wifi => ' (WI-FI)',
+      null => '',
+    };
     return Row(
       children: [
-        Text(
-          title,
-          style: TextStyle(
-            color: AppColors.neonCyan.withValues(alpha: 0.85),
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 1.5,
+        Expanded(
+          child: Text(
+            '$title$suffix',
+            style: TextStyle(
+              color: AppColors.neonCyan.withValues(alpha: 0.85),
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1.5,
+            ),
           ),
         ),
-        const SizedBox(width: 8),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
           decoration: BoxDecoration(
@@ -380,7 +487,12 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
     );
   }
 
-  Widget _buildEmptyState(ScanState state) {
+  Widget _buildEmptyState(ScanState state, {SignalKind? filterKind}) {
+    final filterLabel = switch (filterKind) {
+      SignalKind.bluetooth => 'Bluetooth',
+      SignalKind.wifi => 'Wi-Fi',
+      null => null,
+    };
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 16),
       decoration: BoxDecoration(
@@ -399,14 +511,16 @@ class _ScanScreenState extends ConsumerState<ScanScreen>
           Text(
             state.isScanning
                 ? 'Escaneando sinais próximos...'
-                : 'Nenhum sinal detectado',
+                : (filterLabel != null ? 'Nenhum sinal $filterLabel detectado' : 'Nenhum sinal detectado'),
             style: const TextStyle(color: AppColors.text, fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 6),
           Text(
             state.isScanning
                 ? 'Aproxime-se do dispositivo que deseja localizar.'
-                : 'Toque em "INICIAR SCAN" para buscar dispositivos Bluetooth e Wi-Fi.',
+                : (filterLabel != null
+                    ? 'Toque no card "$filterLabel" para remover o filtro.'
+                    : 'Toque em "INICIAR SCAN" para buscar dispositivos Bluetooth e Wi-Fi.'),
             textAlign: TextAlign.center,
             style: const TextStyle(color: AppColors.muted, fontSize: 12),
           ),
@@ -495,38 +609,64 @@ class _StatCard extends StatelessWidget {
   final String label;
   final String value;
   final Color color;
-  const _StatCard({required this.label, required this.value, required this.color});
+  final bool active;
+  final VoidCallback? onTap;
+  const _StatCard({
+    required this.label,
+    required this.value,
+    required this.color,
+    this.active = false,
+    this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-      decoration: BoxDecoration(
-        color: AppColors.panel.withValues(alpha: 0.8),
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withValues(alpha: 0.25)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label,
-              style: TextStyle(
-                color: color.withValues(alpha: 0.8),
-                fontSize: 9,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 1.1,
-              )),
-          const SizedBox(height: 4),
-          Text(
-            value,
-            style: TextStyle(
-              color: color,
-              fontSize: 22,
-              fontWeight: FontWeight.w800,
-              height: 1,
-            ),
+        child: Ink(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          decoration: BoxDecoration(
+            color: active ? color.withValues(alpha: 0.12) : AppColors.panel.withValues(alpha: 0.8),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: color.withValues(alpha: active ? 0.7 : 0.25), width: active ? 1.3 : 1),
+            boxShadow: active
+                ? [BoxShadow(color: color.withValues(alpha: 0.12), blurRadius: 10)]
+                : null,
           ),
-        ],
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(label,
+                        style: TextStyle(
+                          color: color.withValues(alpha: 0.85),
+                          fontSize: 9,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.1,
+                        )),
+                  ),
+                  if (active)
+                    Icon(Icons.filter_alt, size: 12, color: color.withValues(alpha: 0.9)),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                value,
+                style: TextStyle(
+                  color: color,
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                  height: 1,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
